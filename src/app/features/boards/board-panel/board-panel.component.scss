@@ -1,0 +1,243 @@
+@use '../../../../styles/_globals.scss' as *;
+
+:host {
+  //border: 1px solid var(--c-light-20);
+  @include extraBorder();
+  border-radius: 8px;
+  min-height: 200px;
+  min-width: 280px;
+  flex-grow: 1;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+  max-height: 100%;
+  // space for outline
+  padding: 1px;
+
+  @include mq(xs, max) {
+    min-height: 300px;
+  }
+
+  planner-task {
+    // Match the planner/task-list inter-row rhythm (4px), not the roomier 8px.
+    margin-bottom: var(--s-half);
+    margin-right: var(--s-half);
+  }
+
+  .subtask-section {
+    // Pull the expanded list up against the card's bottom edge so it reads as
+    // part of the card, and indent it under the card's title.
+    margin: calc(var(--s-half) * -1) var(--s-half) var(--s-half) var(--s3);
+    padding-left: var(--s);
+    border-left: 2px solid var(--extra-border-color);
+  }
+
+  .subtask-list {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    max-height: 40vh;
+    overflow: auto;
+  }
+
+  .subtask-row {
+    display: flex;
+    align-items: center;
+    min-height: var(--s4);
+    padding: 0 var(--s-quarter);
+    border-radius: var(--card-border-radius);
+    color: var(--text-color);
+    cursor: grab;
+
+    &:hover {
+      background: var(--bg-lighter);
+    }
+
+    &.isDone {
+      opacity: var(--task-is-done-dim-opacity);
+
+      .subtask-title {
+        text-decoration: line-through;
+      }
+    }
+
+    &.cdk-drag-preview {
+      padding: 0 var(--s-half);
+      border: var(--task-border, 1px solid var(--task-border-color));
+      border-radius: var(--task-border-radius);
+      background: var(--task-c-bg);
+      box-shadow: var(--whiteframe-shadow-8dp);
+    }
+
+    &.cdk-drag-placeholder {
+      opacity: 0.25;
+    }
+  }
+
+  .subtask-drag-handle {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    width: var(--s3);
+    height: var(--s4);
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    opacity: 0.35;
+    cursor: grab;
+
+    &:hover,
+    .subtask-row:hover & {
+      opacity: 0.8;
+    }
+
+    &.is-disabled {
+      cursor: default;
+      opacity: 0;
+    }
+
+    mat-icon {
+      font-size: 16px;
+      width: 16px;
+      height: 16px;
+    }
+  }
+
+  .subtask-done-toggle {
+    --done-toggle-size: var(--s3);
+
+    margin: 0 var(--s-quarter);
+  }
+
+  .subtask-title {
+    flex: 1;
+    min-width: 0;
+    padding: var(--s-quarter) 0;
+    font-size: var(--font-size-sm);
+    line-height: var(--line-height-snug);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .subtask-column {
+    flex-shrink: 0;
+    max-width: 40%;
+    padding: 0 var(--s-half);
+    border: 1px solid var(--extra-border-color);
+    border-radius: var(--card-border-radius);
+    background: var(--bg-lighter);
+    font-size: var(--font-size-xs);
+    line-height: var(--line-height-tight);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    opacity: 0.8;
+  }
+
+  add-task-inline {
+    display: block;
+  }
+}
+
+header {
+  padding: var(--s-half) var(--s2);
+  padding-right: var(--s-half);
+  display: flex;
+  align-items: center;
+
+  //@include mousePrimaryDevice() {
+  //  button {
+  //    opacity: 0;
+  //  }
+  //  &:hover {
+  //    button {
+  //      opacity: 1;
+  //    }
+  //  }
+  //}
+
+  button {
+    //margin-left: auto;
+    margin-left: 10px;
+    opacity: 0.7;
+
+    &:hover {
+      opacity: 1;
+    }
+  }
+
+  .title {
+    font-size: 14px;
+    margin-right: var(--s);
+  }
+
+  .tasks-total-estimate {
+    white-space: nowrap;
+    margin-left: auto;
+    margin-right: var(--s-half);
+    //margin-right: auto;
+    font-style: italic;
+    opacity: 0.7;
+  }
+}
+
+.task-items {
+  overflow: auto;
+  padding: 0 var(--s);
+  border-radius: 8px;
+  min-height: 100px;
+  flex-grow: 1;
+  //border-color: var(--extra-border-color);
+}
+
+.empty {
+  text-align: center;
+  font-style: italic;
+  line-height: var(--planner-item-height);
+}
+
+.schedule-btn {
+  opacity: 0.7;
+  position: relative;
+  margin-top: auto;
+  margin-bottom: auto;
+  height: 100% !important;
+  border-radius: var(--card-border-radius);
+
+  ::ng-deep {
+    .mat-mdc-button-persistent-ripple {
+      border-radius: var(--card-border-radius);
+    }
+  }
+
+  &:hover {
+    opacity: 1;
+  }
+}
+
+.time-badge {
+  @include center;
+  margin-top: 10px;
+  font-size: 12px;
+  z-index: 10;
+  line-height: 1;
+  text-align: center;
+  padding: 1px var(--s-quarter) 0;
+  @include extraBorder();
+  border-radius: var(--card-border-radius);
+  white-space: nowrap;
+
+  // avoid affecting drag handle
+  pointer-events: none;
+
+  border-color: var(--extra-border-color);
+  background: var(--bg-lighter);
+
+  ::ng-deep span {
+    font-size: 10px;
+  }
+}

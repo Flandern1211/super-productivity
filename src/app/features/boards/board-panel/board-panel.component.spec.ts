@@ -1,0 +1,1232 @@
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { BoardPanelComponent } from './board-panel.component';
+import {
+  BoardPanelCfg,
+  BoardPanelCfgScheduledState,
+  BoardPanelCfgTaskDoneState,
+  BoardPanelCfgTaskTypeFilter,
+} from '../boards.model';
+import { BoardsActions } from '../store/boards.actions';
+import { TaskCopy } from '../../tasks/task.model';
+import { Store } from '@ngrx/store';
+import { TaskService } from '../../tasks/task.service';
+import { MatDialog } from '@angular/material/dialog';
+import { of, ReplaySubject } from 'rxjs';
+import {
+  TranslateLoader,
+  TranslateModule,
+  TranslateNoOpLoader,
+} from '@ngx-translate/core';
+import { provideMockStore } from '@ngrx/store/testing';
+import { provideMockActions } from '@ngrx/effects/testing';
+import { PlannerTaskComponent } from '../../planner/planner-task/planner-task.component';
+import { AddTaskInlineComponent } from '../../planner/add-task-inline/add-task-inline.component';
+import { selectUnarchivedProjects } from '../../project/store/project.selectors';
+import {
+  selectAllTasksInActiveProjects,
+  selectTaskById,
+} from '../../tasks/store/task.selectors';
+import { WorkContextService } from '../../work-context/work-context.service';
+import { ProjectService } from '../../project/project.service';
+import { signal } from '@angular/core';
+import { TODAY_TAG } from '../../tag/tag.const';
+
+describe('BoardPanelComponent - Backlog Feature', () => {
+  let component: BoardPanelComponent;
+  let fixture: ComponentFixture<BoardPanelComponent>;
+  let actions$: ReplaySubject<any>;
+
+  const mockBacklogTaskId = 'backlog-task-1';
+  const mockNonBacklogTaskId = 'regular-task-1';
+
+  const mockPanelCfg: Partial<BoardPanelCfg> = {
+    id: 'panel-1',
+    title: 'Backlog Panel',
+    taskIds: [mockBacklogTaskId, mockNonBacklogTaskId],
+    backlogState: BoardPanelCfgTaskTypeFilter.OnlyBacklog,
+    includedTagIds: [],
+    excludedTagIds: [],
+    isParentTasksOnly: false,
+    projectIds: [''],
+  };
+
+  const mockTasks: TaskCopy[] = [
+    {
+      id: mockBacklogTaskId,
+      title: 'Backlog Task',
+      projectId: 'p1',
+      timeSpentOnDay: {},
+      attachments: [],
+      timeEstimate: 0,
+      timeSpent: 0,
+      isDone: false,
+      tagIds: [],
+      created: Date.now(),
+      subTaskIds: [],
+    } as TaskCopy,
+    {
+      id: mockNonBacklogTaskId,
+      title: 'Regular Task',
+      projectId: 'p1',
+      timeSpentOnDay: {},
+      attachments: [],
+      timeEstimate: 0,
+      timeSpent: 0,
+      isDone: false,
+      tagIds: [],
+      created: Date.now(),
+      subTaskIds: [],
+    } as TaskCopy,
+  ];
+
+  const mockProjects = [
+    { id: 'p1', backlogTaskIds: [mockBacklogTaskId] },
+    { id: 'p2', backlogTaskIds: [] },
+  ];
+
+  beforeEach(async () => {
+    actions$ = new ReplaySubject(1);
+
+    const storeMock = {
+      select: (selectorFn: any) => {
+        if (selectorFn === selectUnarchivedProjects) {
+          return of(mockProjects);
+        } else if (selectorFn === selectAllTasksInActiveProjects) {
+          return of(mockTasks);
+        }
+        return of([]);
+      },
+      dispatch: jasmine.createSpy('dispatch'),
+    };
+
+    const workContextServiceMock = {};
+
+    const projectServiceMock = {
+      getProjectsWithoutId$: () => of([]),
+    };
+
+    await TestBed.configureTestingModule({
+      imports: [
+        BoardPanelComponent,
+        TranslateModule.forRoot({
+          loader: { provide: TranslateLoader, useClass: TranslateNoOpLoader },
+        }),
+      ],
+      providers: [
+        provideMockStore({}),
+        provideMockActions(() => actions$),
+        { provide: Store, useValue: storeMock },
+        { provide: TaskService, useValue: { currentTaskId: signal(null) } },
+        { provide: MatDialog, useValue: {} },
+        { provide: WorkContextService, useValue: workContextServiceMock },
+        { provide: ProjectService, useValue: projectServiceMock },
+      ],
+    })
+      .overrideComponent(PlannerTaskComponent, {
+        set: {
+          template: '<div>Mock Task</div>',
+          inputs: ['task'],
+        },
+      })
+      .overrideComponent(AddTaskInlineComponent, {
+        set: {
+          template: '<div>Mock Add Task</div>',
+        },
+      })
+      .compileComponents();
+
+    fixture = TestBed.createComponent(BoardPanelComponent);
+    component = fixture.componentInstance;
+
+    fixture.componentRef.setInput('panelCfg', mockPanelCfg as BoardPanelCfg);
+    fixture.detectChanges();
+  });
+
+  it('should only include backlog tasks when backlogState is OnlyBacklog', () => {
+    fixture.componentRef.setInput('panelCfg', {
+      ...mockPanelCfg,
+      backlogState: BoardPanelCfgTaskTypeFilter.OnlyBacklog,
+    } as BoardPanelCfg);
+    fixture.detectChanges();
+    const tasks = component.tasks();
+    expect(tasks.length).toBe(1);
+    expect(tasks[0].id).toBe(mockBacklogTaskId);
+  });
+
+  it('should exclude backlog tasks when backlogState is NoBacklog', () => {
+    fixture.componentRef.setInput('panelCfg', {
+      ...mockPanelCfg,
+      backlogState: BoardPanelCfgTaskTypeFilter.NoBacklog,
+    } as BoardPanelCfg);
+    fixture.detectChanges();
+    const tasks = component.tasks();
+    expect(tasks.length).toBe(1);
+    expect(tasks[0].id).toBe(mockNonBacklogTaskId);
+  });
+
+  it('should include all tasks regardless of backlog when backlogState is All', () => {
+    fixture.componentRef.setInput('panelCfg', {
+      ...mockPanelCfg,
+      backlogState: BoardPanelCfgTaskTypeFilter.All,
+    } as BoardPanelCfg);
+    fixture.detectChanges();
+    const tasks = component.tasks();
+    expect(tasks.length).toBe(2);
+    expect(tasks.find((t) => t.id === mockBacklogTaskId)).toBeTruthy();
+    expect(tasks.find((t) => t.id === mockNonBacklogTaskId)).toBeTruthy();
+  });
+});
+
+describe('BoardPanelComponent - Hidden Project Backlog', () => {
+  let component: BoardPanelComponent;
+  let fixture: ComponentFixture<BoardPanelComponent>;
+  let actions$: ReplaySubject<any>;
+
+  const hiddenProjectBacklogTaskId = 'hidden-backlog-task';
+  const hiddenProjectRegularTaskId = 'hidden-regular-task';
+  const regularTaskId = 'regular-task';
+
+  const mockPanelCfg: Partial<BoardPanelCfg> = {
+    id: 'panel-1',
+    title: 'Test Panel',
+    taskIds: [],
+    backlogState: BoardPanelCfgTaskTypeFilter.NoBacklog,
+    includedTagIds: [],
+    excludedTagIds: [],
+    isParentTasksOnly: false,
+    projectIds: [''],
+  };
+
+  const mockTasks: TaskCopy[] = [
+    {
+      id: hiddenProjectBacklogTaskId,
+      title: 'Task from hidden project backlog',
+      projectId: 'hidden-project',
+      timeSpentOnDay: {},
+      attachments: [],
+      timeEstimate: 0,
+      timeSpent: 0,
+      isDone: false,
+      tagIds: ['important-tag'],
+      created: Date.now(),
+      subTaskIds: [],
+    } as TaskCopy,
+    {
+      id: hiddenProjectRegularTaskId,
+      title: 'Regular task from hidden project',
+      projectId: 'hidden-project',
+      timeSpentOnDay: {},
+      attachments: [],
+      timeEstimate: 0,
+      timeSpent: 0,
+      isDone: false,
+      tagIds: ['important-tag'],
+      created: Date.now(),
+      subTaskIds: [],
+    } as TaskCopy,
+    {
+      id: regularTaskId,
+      title: 'Regular Task',
+      projectId: 'visible-project',
+      timeSpentOnDay: {},
+      attachments: [],
+      timeEstimate: 0,
+      timeSpent: 0,
+      isDone: false,
+      tagIds: ['important-tag'],
+      created: Date.now(),
+      subTaskIds: [],
+    } as TaskCopy,
+  ];
+
+  // Include hidden project in the list (simulates selectUnarchivedProjects including it)
+  const mockProjects = [
+    { id: 'visible-project', backlogTaskIds: [], isHiddenFromMenu: false },
+    {
+      id: 'hidden-project',
+      backlogTaskIds: [hiddenProjectBacklogTaskId],
+      isHiddenFromMenu: true,
+    },
+  ];
+
+  beforeEach(async () => {
+    actions$ = new ReplaySubject(1);
+
+    const storeMock = {
+      select: (selectorFn: any) => {
+        if (selectorFn === selectUnarchivedProjects) {
+          return of(mockProjects);
+        } else if (selectorFn === selectAllTasksInActiveProjects) {
+          return of(mockTasks);
+        }
+        return of([]);
+      },
+      dispatch: jasmine.createSpy('dispatch'),
+    };
+
+    await TestBed.configureTestingModule({
+      imports: [
+        BoardPanelComponent,
+        TranslateModule.forRoot({
+          loader: { provide: TranslateLoader, useClass: TranslateNoOpLoader },
+        }),
+      ],
+      providers: [
+        provideMockStore({}),
+        provideMockActions(() => actions$),
+        { provide: Store, useValue: storeMock },
+        { provide: TaskService, useValue: { currentTaskId: signal(null) } },
+        { provide: MatDialog, useValue: {} },
+        { provide: WorkContextService, useValue: {} },
+        { provide: ProjectService, useValue: { getProjectsWithoutId$: () => of([]) } },
+      ],
+    })
+      .overrideComponent(PlannerTaskComponent, {
+        set: { template: '<div>Mock Task</div>', inputs: ['task'] },
+      })
+      .overrideComponent(AddTaskInlineComponent, {
+        set: { template: '<div>Mock Add Task</div>' },
+      })
+      .compileComponents();
+
+    fixture = TestBed.createComponent(BoardPanelComponent);
+    component = fixture.componentInstance;
+    fixture.componentRef.setInput('panelCfg', mockPanelCfg as BoardPanelCfg);
+    fixture.detectChanges();
+  });
+
+  it('should include regular tasks from hidden projects when backlogState is NoBacklog', () => {
+    fixture.componentRef.setInput('panelCfg', {
+      ...mockPanelCfg,
+      backlogState: BoardPanelCfgTaskTypeFilter.NoBacklog,
+    } as BoardPanelCfg);
+    fixture.detectChanges();
+
+    const tasks = component.tasks();
+    expect(tasks.map((task) => task.id)).toEqual([
+      hiddenProjectRegularTaskId,
+      regularTaskId,
+    ]);
+    expect(tasks.find((t) => t.id === hiddenProjectBacklogTaskId)).toBeFalsy();
+  });
+
+  it('should include backlog tasks from hidden projects when backlogState is OnlyBacklog', () => {
+    fixture.componentRef.setInput('panelCfg', {
+      ...mockPanelCfg,
+      backlogState: BoardPanelCfgTaskTypeFilter.OnlyBacklog,
+    } as BoardPanelCfg);
+    fixture.detectChanges();
+
+    const tasks = component.tasks();
+    expect(tasks.length).toBe(1);
+    expect(tasks[0].id).toBe(hiddenProjectBacklogTaskId);
+  });
+});
+
+describe('BoardPanelComponent - Tag match mode, sort, inline-create computeds', () => {
+  let component: BoardPanelComponent;
+  let fixture: ComponentFixture<BoardPanelComponent>;
+  let actions$: ReplaySubject<any>;
+
+  const mkTask = (overrides: Partial<TaskCopy>): TaskCopy =>
+    ({
+      id: overrides.id || 't',
+      title: 'Task',
+      projectId: 'p1',
+      timeSpentOnDay: {},
+      attachments: [],
+      timeEstimate: 0,
+      timeSpent: 0,
+      isDone: false,
+      tagIds: [],
+      created: Date.now(),
+      subTaskIds: [],
+      ...overrides,
+    }) as TaskCopy;
+
+  const setup = async (tasks: TaskCopy[]): Promise<void> => {
+    actions$ = new ReplaySubject(1);
+    const storeMock = {
+      select: (selectorFn: any) => {
+        if (selectorFn === selectUnarchivedProjects)
+          return of([{ id: 'p1', backlogTaskIds: [] }]);
+        if (selectorFn === selectAllTasksInActiveProjects) return of(tasks);
+        return of([]);
+      },
+      dispatch: jasmine.createSpy('dispatch'),
+    };
+
+    await TestBed.configureTestingModule({
+      imports: [
+        BoardPanelComponent,
+        TranslateModule.forRoot({
+          loader: { provide: TranslateLoader, useClass: TranslateNoOpLoader },
+        }),
+      ],
+      providers: [
+        provideMockStore({}),
+        provideMockActions(() => actions$),
+        { provide: Store, useValue: storeMock },
+        { provide: TaskService, useValue: { currentTaskId: signal(null) } },
+        { provide: MatDialog, useValue: {} },
+        { provide: WorkContextService, useValue: {} },
+        { provide: ProjectService, useValue: { getProjectsWithoutId$: () => of([]) } },
+      ],
+    })
+      .overrideComponent(PlannerTaskComponent, {
+        set: { template: '<div>Mock Task</div>', inputs: ['task'] },
+      })
+      .overrideComponent(AddTaskInlineComponent, {
+        set: { template: '<div>Mock Add Task</div>' },
+      })
+      .compileComponents();
+
+    fixture = TestBed.createComponent(BoardPanelComponent);
+    component = fixture.componentInstance;
+  };
+
+  describe('includedTagsMatch', () => {
+    it('defaults to "all" — task must have every required tag', async () => {
+      await setup([
+        mkTask({ id: 'hasBoth', tagIds: ['a', 'b'] }),
+        mkTask({ id: 'hasOne', tagIds: ['a'] }),
+      ]);
+      fixture.componentRef.setInput('panelCfg', {
+        id: 'p',
+        title: 'P',
+        taskIds: [],
+        includedTagIds: ['a', 'b'],
+        excludedTagIds: [],
+        taskDoneState: 1,
+        scheduledState: 1,
+        isParentTasksOnly: false,
+        projectIds: [''],
+      } as BoardPanelCfg);
+      fixture.detectChanges();
+
+      expect(component.tasks().map((t) => t.id)).toEqual(['hasBoth']);
+    });
+
+    it('"any" admits a task that matches a single required tag', async () => {
+      await setup([
+        mkTask({ id: 'hasA', tagIds: ['a'] }),
+        mkTask({ id: 'hasB', tagIds: ['b'] }),
+        mkTask({ id: 'hasNone', tagIds: ['c'] }),
+      ]);
+      fixture.componentRef.setInput('panelCfg', {
+        id: 'p',
+        title: 'P',
+        taskIds: [],
+        includedTagIds: ['a', 'b'],
+        includedTagsMatch: 'any',
+        excludedTagIds: [],
+        taskDoneState: 1,
+        scheduledState: 1,
+        isParentTasksOnly: false,
+        projectIds: [''],
+      } as BoardPanelCfg);
+      fixture.detectChanges();
+
+      const ids = component.tasks().map((t) => t.id);
+      expect(ids).toContain('hasA');
+      expect(ids).toContain('hasB');
+      expect(ids).not.toContain('hasNone');
+    });
+  });
+
+  describe('excludedTagsMatch', () => {
+    it('defaults to "any" — any excluded tag disqualifies', async () => {
+      await setup([
+        mkTask({ id: 'keep', tagIds: ['a'] }),
+        mkTask({ id: 'drop', tagIds: ['x'] }),
+      ]);
+      fixture.componentRef.setInput('panelCfg', {
+        id: 'p',
+        title: 'P',
+        taskIds: [],
+        includedTagIds: [],
+        excludedTagIds: ['x', 'y'],
+        taskDoneState: 1,
+        scheduledState: 1,
+        isParentTasksOnly: false,
+        projectIds: [''],
+      } as BoardPanelCfg);
+      fixture.detectChanges();
+
+      expect(component.tasks().map((t) => t.id)).toEqual(['keep']);
+    });
+
+    it('"all" excludes only tasks carrying every excluded tag', async () => {
+      await setup([
+        mkTask({ id: 'some', tagIds: ['x'] }),
+        mkTask({ id: 'all', tagIds: ['x', 'y'] }),
+      ]);
+      fixture.componentRef.setInput('panelCfg', {
+        id: 'p',
+        title: 'P',
+        taskIds: [],
+        includedTagIds: [],
+        excludedTagIds: ['x', 'y'],
+        excludedTagsMatch: 'all',
+        taskDoneState: 1,
+        scheduledState: 1,
+        isParentTasksOnly: false,
+        projectIds: [''],
+      } as BoardPanelCfg);
+      fixture.detectChanges();
+
+      expect(component.tasks().map((t) => t.id)).toEqual(['some']);
+    });
+  });
+
+  describe('multi-project filtering', () => {
+    it('should include tasks matching any of the specified projectIds', async () => {
+      await setup([
+        mkTask({ id: 'p1-task', projectId: 'p1' }),
+        mkTask({ id: 'p2-task', projectId: 'p2' }),
+        mkTask({ id: 'other-task', projectId: 'other' }),
+      ]);
+      fixture.componentRef.setInput('panelCfg', {
+        id: 'p',
+        title: 'P',
+        taskIds: [],
+        includedTagIds: [],
+        excludedTagIds: [],
+        taskDoneState: 1,
+        scheduledState: 1,
+        isParentTasksOnly: false,
+        projectIds: ['p1', 'p2'],
+      } as BoardPanelCfg);
+      fixture.detectChanges();
+
+      const ids = component.tasks().map((t) => t.id);
+      expect(ids).toContain('p1-task');
+      expect(ids).toContain('p2-task');
+      expect(ids).not.toContain('other-task');
+    });
+  });
+
+  describe('additionalTaskFields - projectId assignment', () => {
+    it('assigns the first specific projectId when only specific projects are selected', async () => {
+      await setup([]);
+      fixture.componentRef.setInput('panelCfg', {
+        id: 'p',
+        title: 'P',
+        taskIds: [],
+        includedTagIds: [],
+        excludedTagIds: [],
+        taskDoneState: 1,
+        scheduledState: 1,
+        isParentTasksOnly: false,
+        projectIds: ['p1', 'p2'],
+      } as BoardPanelCfg);
+      fixture.detectChanges();
+
+      expect(component.additionalTaskFields().projectId).toBe('p1');
+    });
+
+    it('does NOT assign a projectId when only "All Projects" ("") is selected', async () => {
+      await setup([]);
+      fixture.componentRef.setInput('panelCfg', {
+        id: 'p',
+        title: 'P',
+        taskIds: [],
+        includedTagIds: [],
+        excludedTagIds: [],
+        taskDoneState: 1,
+        scheduledState: 1,
+        isParentTasksOnly: false,
+        projectIds: [''],
+      } as BoardPanelCfg);
+      fixture.detectChanges();
+
+      expect(component.additionalTaskFields().projectId).toBeUndefined();
+    });
+  });
+
+  describe('sortBy', () => {
+    it('sorts by title ascending', async () => {
+      await setup([
+        mkTask({ id: 'c', title: 'Charlie' }),
+        mkTask({ id: 'a', title: 'Alpha' }),
+        mkTask({ id: 'b', title: 'Bravo' }),
+      ]);
+      fixture.componentRef.setInput('panelCfg', {
+        id: 'p',
+        title: 'P',
+        taskIds: [],
+        includedTagIds: [],
+        excludedTagIds: [],
+        taskDoneState: 1,
+        scheduledState: 1,
+        isParentTasksOnly: false,
+        projectIds: [''],
+        sortBy: 'title',
+      } as BoardPanelCfg);
+      fixture.detectChanges();
+
+      expect(component.tasks().map((t) => t.id)).toEqual(['a', 'b', 'c']);
+    });
+
+    it('sorts by timeEstimate descending', async () => {
+      await setup([
+        mkTask({ id: 'small', timeEstimate: 100 }),
+        mkTask({ id: 'big', timeEstimate: 500 }),
+        mkTask({ id: 'mid', timeEstimate: 300 }),
+      ]);
+      fixture.componentRef.setInput('panelCfg', {
+        id: 'p',
+        title: 'P',
+        taskIds: [],
+        includedTagIds: [],
+        excludedTagIds: [],
+        taskDoneState: 1,
+        scheduledState: 1,
+        isParentTasksOnly: false,
+        projectIds: [''],
+        sortBy: 'timeEstimate',
+        sortDir: 'desc',
+      } as BoardPanelCfg);
+      fixture.detectChanges();
+
+      expect(component.tasks().map((t) => t.id)).toEqual(['big', 'mid', 'small']);
+    });
+  });
+
+  describe('isManualOrder', () => {
+    it('is true when sortBy is absent', async () => {
+      await setup([]);
+      fixture.componentRef.setInput('panelCfg', {
+        id: 'p',
+        title: 'P',
+        taskIds: [],
+        includedTagIds: [],
+        excludedTagIds: [],
+        taskDoneState: 1,
+        scheduledState: 1,
+        isParentTasksOnly: false,
+        projectIds: [''],
+      } as BoardPanelCfg);
+      fixture.detectChanges();
+
+      expect(component.isManualOrder()).toBe(true);
+    });
+
+    it('is false when sortBy is set', async () => {
+      await setup([]);
+      fixture.componentRef.setInput('panelCfg', {
+        id: 'p',
+        title: 'P',
+        taskIds: [],
+        includedTagIds: [],
+        excludedTagIds: [],
+        taskDoneState: 1,
+        scheduledState: 1,
+        isParentTasksOnly: false,
+        projectIds: [''],
+        sortBy: 'title',
+      } as BoardPanelCfg);
+      fixture.detectChanges();
+
+      expect(component.isManualOrder()).toBe(false);
+    });
+  });
+
+  describe('tagsToAddForInlineCreate', () => {
+    it('returns all required tags in default (all) mode', async () => {
+      await setup([]);
+      fixture.componentRef.setInput('panelCfg', {
+        id: 'p',
+        title: 'P',
+        taskIds: [],
+        includedTagIds: ['a', 'b'],
+        excludedTagIds: [],
+        taskDoneState: 1,
+        scheduledState: 1,
+        isParentTasksOnly: false,
+        projectIds: [''],
+      } as BoardPanelCfg);
+      fixture.detectChanges();
+
+      expect(component.tagsToAddForInlineCreate()).toEqual(['a', 'b']);
+    });
+
+    it('returns only the first required tag in "any" mode', async () => {
+      await setup([]);
+      fixture.componentRef.setInput('panelCfg', {
+        id: 'p',
+        title: 'P',
+        taskIds: [],
+        includedTagIds: ['a', 'b'],
+        includedTagsMatch: 'any',
+        excludedTagIds: [],
+        taskDoneState: 1,
+        scheduledState: 1,
+        isParentTasksOnly: false,
+        projectIds: [''],
+      } as BoardPanelCfg);
+      fixture.detectChanges();
+
+      expect(component.tagsToAddForInlineCreate()).toEqual(['a']);
+    });
+  });
+
+  describe('tagsToRemoveForInlineCreate', () => {
+    it('returns all excluded tags in default (any) mode', async () => {
+      await setup([]);
+      fixture.componentRef.setInput('panelCfg', {
+        id: 'p',
+        title: 'P',
+        taskIds: [],
+        includedTagIds: [],
+        excludedTagIds: ['x', 'y'],
+        taskDoneState: 1,
+        scheduledState: 1,
+        isParentTasksOnly: false,
+        projectIds: [''],
+      } as BoardPanelCfg);
+      fixture.detectChanges();
+
+      expect(component.tagsToRemoveForInlineCreate()).toEqual(['x', 'y']);
+    });
+
+    it('returns [] in "all" mode — avoids stripping tags the user types', async () => {
+      await setup([]);
+      fixture.componentRef.setInput('panelCfg', {
+        id: 'p',
+        title: 'P',
+        taskIds: [],
+        includedTagIds: [],
+        excludedTagIds: ['x', 'y'],
+        excludedTagsMatch: 'all',
+        taskDoneState: 1,
+        scheduledState: 1,
+        isParentTasksOnly: false,
+        projectIds: [''],
+      } as BoardPanelCfg);
+      fixture.detectChanges();
+
+      expect(component.tagsToRemoveForInlineCreate()).toEqual([]);
+    });
+  });
+});
+
+describe('BoardPanelComponent - drop()', () => {
+  let component: BoardPanelComponent;
+  let fixture: ComponentFixture<BoardPanelComponent>;
+  let actions$: ReplaySubject<any>;
+  let dispatchSpy: jasmine.Spy;
+  let updateTagsSpy: jasmine.Spy;
+
+  const mkTask = (overrides: Partial<TaskCopy>): TaskCopy =>
+    ({
+      id: overrides.id || 't',
+      title: 'Task',
+      projectId: 'p1',
+      timeSpentOnDay: {},
+      attachments: [],
+      timeEstimate: 0,
+      timeSpent: 0,
+      isDone: false,
+      tagIds: [],
+      created: Date.now(),
+      subTaskIds: [],
+      ...overrides,
+    }) as TaskCopy;
+
+  // Minimal CdkDragDrop-shaped event — drop() only reads these fields.
+  const mkDropEvent = (opts: {
+    panelCfg: BoardPanelCfg;
+    task: TaskCopy;
+    previousContainerId?: string;
+    containerId?: string;
+    previousIndex?: number;
+    currentIndex?: number;
+  }): any => ({
+    container: {
+      id: opts.containerId ?? 'target',
+      data: opts.panelCfg,
+    },
+    previousContainer: {
+      id: opts.previousContainerId ?? 'source',
+    },
+    item: { data: opts.task },
+    previousIndex: opts.previousIndex ?? 0,
+    currentIndex: opts.currentIndex ?? 0,
+  });
+
+  const setup = async (tasks: TaskCopy[]): Promise<void> => {
+    actions$ = new ReplaySubject(1);
+    dispatchSpy = jasmine.createSpy('dispatch');
+    updateTagsSpy = jasmine.createSpy('updateTags');
+
+    const storeMock = {
+      select: (selectorFn: any, props?: { id: string }) => {
+        if (selectorFn === selectUnarchivedProjects)
+          return of([{ id: 'p1', backlogTaskIds: [] }]);
+        if (selectorFn === selectAllTasksInActiveProjects) return of(tasks);
+        if (selectorFn === selectTaskById)
+          return of(tasks.find((task) => task.id === props?.id));
+        return of([]);
+      },
+      pipe: () => ({ toPromise: () => Promise.resolve(undefined) }),
+      dispatch: dispatchSpy,
+    };
+
+    await TestBed.configureTestingModule({
+      imports: [
+        BoardPanelComponent,
+        TranslateModule.forRoot({
+          loader: { provide: TranslateLoader, useClass: TranslateNoOpLoader },
+        }),
+      ],
+      providers: [
+        provideMockStore({}),
+        provideMockActions(() => actions$),
+        { provide: Store, useValue: storeMock },
+        {
+          provide: TaskService,
+          useValue: {
+            currentTaskId: signal(null),
+            updateTags: updateTagsSpy,
+          },
+        },
+        { provide: MatDialog, useValue: {} },
+        { provide: WorkContextService, useValue: {} },
+        { provide: ProjectService, useValue: { getProjectsWithoutId$: () => of([]) } },
+      ],
+    })
+      .overrideComponent(PlannerTaskComponent, {
+        set: { template: '<div>Mock Task</div>', inputs: ['task'] },
+      })
+      .overrideComponent(AddTaskInlineComponent, {
+        set: { template: '<div>Mock Add Task</div>' },
+      })
+      .compileComponents();
+
+    fixture = TestBed.createComponent(BoardPanelComponent);
+    component = fixture.componentInstance;
+  };
+
+  it('returns early in sorted mode on intra-panel drop (no dispatch, no updateTags)', async () => {
+    // Arrange — sortBy set → isManualOrder false; same container id on both sides
+    await setup([mkTask({ id: 'a', tagIds: ['keep'] })]);
+    const panelCfg = {
+      id: 'p',
+      title: 'P',
+      taskIds: ['a'],
+      includedTagIds: [],
+      excludedTagIds: [],
+      taskDoneState: 1,
+      scheduledState: 1,
+      isParentTasksOnly: false,
+      projectIds: [''],
+      sortBy: 'title',
+    } as BoardPanelCfg;
+    fixture.componentRef.setInput('panelCfg', panelCfg);
+    fixture.detectChanges();
+
+    // Act
+    await component.drop(
+      mkDropEvent({
+        panelCfg,
+        task: mkTask({ id: 'a', tagIds: ['keep'] }),
+        previousContainerId: 'same',
+        containerId: 'same',
+      }),
+    );
+
+    // Assert
+    expect(dispatchSpy).not.toHaveBeenCalled();
+    expect(updateTagsSpy).not.toHaveBeenCalled();
+  });
+
+  it('cross-panel drop with AND-excluded strips only the FIRST excluded and adds first missing included', async () => {
+    // Arrange — target panel: includes 'need' (any), excludes ['x','y'] (all)
+    await setup([]);
+    const panelCfg = {
+      id: 'target',
+      title: 'Target',
+      taskIds: [],
+      includedTagIds: ['need'],
+      includedTagsMatch: 'any',
+      excludedTagIds: ['x', 'y'],
+      excludedTagsMatch: 'all',
+      taskDoneState: 1,
+      scheduledState: 1,
+      isParentTasksOnly: false,
+      projectIds: [''],
+    } as BoardPanelCfg;
+    fixture.componentRef.setInput('panelCfg', panelCfg);
+    fixture.detectChanges();
+
+    const task = mkTask({ id: 't1', tagIds: ['x', 'y', 'keep'] });
+
+    // Act
+    await component.drop(mkDropEvent({ panelCfg, task }));
+
+    // Assert — only 'x' stripped (first excluded), 'need' appended
+    expect(updateTagsSpy).toHaveBeenCalledTimes(1);
+    const [taskArg, tagsArg] = updateTagsSpy.calls.mostRecent().args;
+    expect(taskArg).toBe(task);
+    expect(tagsArg).toEqual(['y', 'keep', 'need']);
+  });
+
+  it('cross-panel drop with OR-included and no exclusion adds the first required tag', async () => {
+    // Arrange — target panel: includes ['need'] in 'any' mode, no exclusions
+    await setup([]);
+    const panelCfg = {
+      id: 'target',
+      title: 'Target',
+      taskIds: [],
+      includedTagIds: ['need'],
+      includedTagsMatch: 'any',
+      excludedTagIds: [],
+      taskDoneState: 1,
+      scheduledState: 1,
+      isParentTasksOnly: false,
+      projectIds: [''],
+    } as BoardPanelCfg;
+    fixture.componentRef.setInput('panelCfg', panelCfg);
+    fixture.detectChanges();
+
+    const task = mkTask({ id: 't1', tagIds: ['other'] });
+
+    // Act
+    await component.drop(mkDropEvent({ panelCfg, task }));
+
+    // Assert — 'need' appended, 'other' preserved
+    expect(updateTagsSpy).toHaveBeenCalledTimes(1);
+    const [taskArg, tagsArg] = updateTagsSpy.calls.mostRecent().args;
+    expect(taskArg).toBe(task);
+    expect(tagsArg).toEqual(['other', 'need']);
+  });
+
+  // TODAY_TAG is selectable in the board tag picker (isShowMyDayTag), but it is
+  // virtual — writing it to task.tagIds violates ARCHITECTURE-DECISIONS #2 and
+  // syncs the corruption to every device.
+  it('cross-panel drop never writes the virtual TODAY_TAG into the task', async () => {
+    // Arrange
+    await setup([]);
+    const panelCfg = {
+      id: 'target',
+      title: 'Target',
+      taskIds: [],
+      includedTagIds: [TODAY_TAG.id, 'need'],
+      excludedTagIds: [],
+      taskDoneState: 1,
+      scheduledState: 1,
+      isParentTasksOnly: false,
+      projectIds: [''],
+    } as BoardPanelCfg;
+    fixture.componentRef.setInput('panelCfg', panelCfg);
+    fixture.detectChanges();
+
+    const task = mkTask({ id: 't1', tagIds: ['other'] });
+
+    // Act
+    await component.drop(mkDropEvent({ panelCfg, task }));
+
+    // Assert — only the real required tag is applied
+    expect(updateTagsSpy).toHaveBeenCalledTimes(1);
+    const [, tagsArg] = updateTagsSpy.calls.mostRecent().args;
+    expect(tagsArg).toEqual(['other', 'need']);
+  });
+
+  // The AND-exclude list contains My Day, which `doesTaskMatchPanel` can never
+  // see on a task — so that exclusion is already inert and no real tag ('x'/'y')
+  // may be stripped to satisfy it. Only the legacy TODAY_TAG on the task itself
+  // and the missing required tag are rewritten.
+  it('adds an existing task by rewriting real tags without updating board order', async () => {
+    const task = mkTask({
+      id: 't1',
+      tagIds: [TODAY_TAG.id, 'x', 'y', 'keep'],
+    });
+    await setup([task]);
+    const panelCfg = {
+      id: 'target',
+      title: 'Target',
+      taskIds: [],
+      includedTagIds: [TODAY_TAG.id, 'need'],
+      includedTagsMatch: 'any',
+      excludedTagIds: [TODAY_TAG.id, 'x', 'y'],
+      excludedTagsMatch: 'all',
+      taskDoneState: 1,
+      scheduledState: 3,
+      isParentTasksOnly: false,
+      projectIds: [''],
+    } as BoardPanelCfg;
+    fixture.componentRef.setInput('panelCfg', panelCfg);
+    fixture.detectChanges();
+
+    await component.afterTaskAdd({
+      taskId: task.id,
+      isAddToBottom: false,
+      isNewTask: false,
+    });
+
+    expect(updateTagsSpy).toHaveBeenCalledOnceWith(task, ['x', 'y', 'keep', 'need']);
+    expect(dispatchSpy).not.toHaveBeenCalled();
+  });
+
+  it('never writes the virtual TODAY_TAG into a task when the column requires My Day', async () => {
+    const task = mkTask({ id: 't1', tagIds: ['keep'] });
+    await setup([task]);
+    const panelCfg = {
+      id: 'target',
+      title: 'Target',
+      taskIds: [],
+      includedTagIds: [TODAY_TAG.id, 'need'],
+      includedTagsMatch: 'all',
+      excludedTagIds: [],
+      taskDoneState: 1,
+      scheduledState: 3,
+      isParentTasksOnly: false,
+      projectIds: [''],
+    } as BoardPanelCfg;
+    fixture.componentRef.setInput('panelCfg', panelCfg);
+    fixture.detectChanges();
+
+    await component.afterTaskAdd({
+      taskId: task.id,
+      isAddToBottom: false,
+      isNewTask: false,
+    });
+
+    expect(updateTagsSpy).toHaveBeenCalledOnceWith(task, ['keep', 'need']);
+  });
+});
+
+describe('BoardPanelComponent - parent-only subtask list', () => {
+  let component: BoardPanelComponent;
+  let fixture: ComponentFixture<BoardPanelComponent>;
+  let actions$: ReplaySubject<any>;
+  let dispatchSpy: jasmine.Spy;
+  let updateTagsSpy: jasmine.Spy;
+
+  const mkTask = (overrides: Partial<TaskCopy>): TaskCopy =>
+    ({
+      id: 't',
+      title: 'Task',
+      projectId: 'p1',
+      timeSpentOnDay: {},
+      attachments: [],
+      timeEstimate: 0,
+      timeSpent: 0,
+      isDone: false,
+      tagIds: [],
+      created: Date.now(),
+      subTaskIds: [],
+      ...overrides,
+    }) as TaskCopy;
+
+  const parentTask = mkTask({
+    id: 'p1',
+    title: 'Parent',
+    subTaskIds: ['s2', 's1', 's3'],
+  });
+  const sub1 = mkTask({ id: 's1', title: 'Sub 1', parentId: 'p1' });
+  const sub2 = mkTask({ id: 's2', title: 'Sub 2', parentId: 'p1', isDone: true });
+  const sub3 = mkTask({
+    id: 's3',
+    title: 'Sub 3',
+    parentId: 'p1',
+    tagIds: ['KANBAN_IN_PROGRESS'],
+  });
+  const allTasks = [parentTask, sub1, sub2, sub3];
+
+  const todoPanel: BoardPanelCfg = {
+    id: 'TODO',
+    title: 'F.BOARDS.DEFAULT.TO_DO',
+    taskIds: [],
+    includedTagIds: [],
+    excludedTagIds: ['KANBAN_IN_PROGRESS'],
+    taskDoneState: BoardPanelCfgTaskDoneState.UnDone,
+    scheduledState: BoardPanelCfgScheduledState.All,
+    isParentTasksOnly: true,
+    projectIds: [''],
+  };
+  const inProgressPanel: BoardPanelCfg = {
+    id: 'IN_PROGRESS',
+    title: 'F.BOARDS.DEFAULT.IN_PROGRESS',
+    taskIds: [],
+    includedTagIds: ['KANBAN_IN_PROGRESS'],
+    excludedTagIds: [],
+    taskDoneState: BoardPanelCfgTaskDoneState.UnDone,
+    scheduledState: BoardPanelCfgScheduledState.All,
+    isParentTasksOnly: false,
+    projectIds: [''],
+  };
+
+  const setup = async (): Promise<void> => {
+    actions$ = new ReplaySubject(1);
+    dispatchSpy = jasmine.createSpy('dispatch');
+    updateTagsSpy = jasmine.createSpy('updateTags');
+
+    const storeMock = {
+      select: (selectorFn: any, props?: { id: string }) => {
+        if (selectorFn === selectUnarchivedProjects) {
+          return of([{ id: 'p1', backlogTaskIds: [] }]);
+        }
+        if (selectorFn === selectAllTasksInActiveProjects) {
+          return of(allTasks);
+        }
+        if (selectorFn === selectTaskById) {
+          return of(allTasks.find((task) => task.id === props?.id));
+        }
+        return of([]);
+      },
+      dispatch: dispatchSpy,
+    };
+
+    await TestBed.configureTestingModule({
+      imports: [
+        BoardPanelComponent,
+        TranslateModule.forRoot({
+          loader: { provide: TranslateLoader, useClass: TranslateNoOpLoader },
+        }),
+      ],
+      providers: [
+        provideMockStore({}),
+        provideMockActions(() => actions$),
+        { provide: Store, useValue: storeMock },
+        {
+          provide: TaskService,
+          useValue: {
+            currentTaskId: signal(null),
+            getByIdLive$: () => of(parentTask),
+            setSelectedId: jasmine.createSpy('setSelectedId'),
+            toggleDoneWithAnimation: jasmine.createSpy('toggleDoneWithAnimation'),
+            updateTags: updateTagsSpy,
+          },
+        },
+        { provide: MatDialog, useValue: {} },
+        { provide: WorkContextService, useValue: {} },
+        { provide: ProjectService, useValue: { getProjectsWithoutId$: () => of([]) } },
+      ],
+    })
+      .overrideComponent(PlannerTaskComponent, {
+        set: { template: '<div>Mock Task</div>', inputs: ['task'] },
+      })
+      .overrideComponent(AddTaskInlineComponent, {
+        set: { template: '<div>Mock Add Task</div>' },
+      })
+      .compileComponents();
+
+    fixture = TestBed.createComponent(BoardPanelComponent);
+    component = fixture.componentInstance;
+    fixture.componentRef.setInput('panelCfg', todoPanel);
+    fixture.detectChanges();
+  };
+
+  it('lists a parent task subtasks in subTaskIds order, including done ones', async () => {
+    await setup();
+
+    expect(component.subTasksFor(parentTask).map((task) => task.id)).toEqual([
+      's2',
+      's1',
+      's3',
+    ]);
+  });
+
+  it('toggles expansion per parent', async () => {
+    await setup();
+
+    expect(component.isSubtaskExpanded(parentTask.id)).toBe(false);
+    component.toggleSubtaskExpansion(parentTask.id);
+    expect(component.isSubtaskExpanded(parentTask.id)).toBe(true);
+    component.toggleSubtaskExpansion(parentTask.id);
+    expect(component.isSubtaskExpanded(parentTask.id)).toBe(false);
+  });
+
+  it('labels a subtask with the non-parent-only column it belongs to', async () => {
+    await setup();
+    fixture.componentRef.setInput('otherPanels', [todoPanel, inProgressPanel]);
+    fixture.detectChanges();
+
+    expect(component.subtaskColumnTitle(sub3)).toBe('F.BOARDS.DEFAULT.IN_PROGRESS');
+    expect(component.subtaskColumnTitle(sub1)).toBeNull();
+  });
+
+  it('connects the subtask list to every other panel', async () => {
+    await setup();
+    fixture.componentRef.setInput('otherPanels', [todoPanel, inProgressPanel]);
+    fixture.detectChanges();
+
+    expect(component.subtaskDropListIds()).toEqual(['board-panel-drop-IN_PROGRESS']);
+  });
+
+  it('moves a subtask into a target column while keeping its parent', async () => {
+    await setup();
+    fixture.componentRef.setInput('panelCfg', inProgressPanel);
+    fixture.detectChanges();
+
+    await component.drop({
+      container: { id: 'target', data: inProgressPanel },
+      previousContainer: {
+        id: 'subtasks',
+        data: { type: 'subtasks', parentId: parentTask.id, panelId: todoPanel.id },
+      },
+      item: { data: sub1 },
+      previousIndex: 0,
+      currentIndex: 0,
+    } as any);
+
+    expect(updateTagsSpy).toHaveBeenCalledOnceWith(sub1, ['KANBAN_IN_PROGRESS']);
+    expect(dispatchSpy).toHaveBeenCalledOnceWith(
+      BoardsActions.updatePanelCfgTaskIds({
+        panelId: inProgressPanel.id,
+        taskIds: ['s1', 's3'],
+      }),
+    );
+  });
+
+  it('ignores a subtask dropped back onto the column its parent is in', async () => {
+    await setup();
+
+    await component.drop({
+      container: { id: 'target', data: todoPanel },
+      previousContainer: {
+        id: 'subtasks',
+        data: { type: 'subtasks', parentId: parentTask.id, panelId: todoPanel.id },
+      },
+      item: { data: sub1 },
+      previousIndex: 0,
+      currentIndex: 0,
+    } as any);
+
+    expect(updateTagsSpy).not.toHaveBeenCalled();
+    expect(dispatchSpy).not.toHaveBeenCalled();
+  });
+
+  it('rejects a subtask drop into a parent-only column that does not show its parent', async () => {
+    await setup();
+    const parentOnlyQuadrant: BoardPanelCfg = {
+      id: 'QUADRANT',
+      title: 'Quadrant',
+      taskIds: [],
+      includedTagIds: ['EM_IMPORTANT'],
+      excludedTagIds: [],
+      taskDoneState: BoardPanelCfgTaskDoneState.UnDone,
+      scheduledState: BoardPanelCfgScheduledState.All,
+      isParentTasksOnly: true,
+      projectIds: [''],
+    };
+    fixture.componentRef.setInput('panelCfg', parentOnlyQuadrant);
+    fixture.detectChanges();
+
+    await component.drop({
+      container: { id: 'target', data: parentOnlyQuadrant },
+      previousContainer: {
+        id: 'subtasks',
+        data: { type: 'subtasks', parentId: parentTask.id, panelId: todoPanel.id },
+      },
+      item: { data: sub1 },
+      previousIndex: 0,
+      currentIndex: 0,
+    } as any);
+
+    expect(updateTagsSpy).not.toHaveBeenCalled();
+    expect(dispatchSpy).not.toHaveBeenCalled();
+  });
+});

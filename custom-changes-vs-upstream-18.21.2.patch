@@ -1,0 +1,1069 @@
+diff --git a/electron/electronAPI.d.ts b/electron/electronAPI.d.ts
+index 6140059..c457676 100644
+--- a/electron/electronAPI.d.ts
++++ b/electron/electronAPI.d.ts
+@@ -224,6 +224,8 @@ export interface ElectronAPI {
+ 
+   informAboutAppReady(): void;
+ 
++  setAlwaysOnTop(isAlwaysOnTop: boolean): void;
++
+   scheduleRegisterBeforeClose(id: string): void;
+ 
+   unscheduleRegisterBeforeClose(id: string): void;
+diff --git a/electron/main-window.ts b/electron/main-window.ts
+index 346a7fa..0d61315 100644
+--- a/electron/main-window.ts
++++ b/electron/main-window.ts
+@@ -429,6 +429,16 @@ export const createWindow = async ({
+     });
+   }
+ 
++  // Desktop "pin on top" toggle from the main header. The renderer persists the
++  // pin state and re-applies it on startup; main only applies it to the window.
++  ipcMain.on(IPC.SET_ALWAYS_ON_TOP, (ev, isAlwaysOnTop: boolean) => {
++    try {
++      BrowserWindow.fromWebContents(ev.sender)?.setAlwaysOnTop(!!isAlwaysOnTop);
++    } catch (e) {
++      log('Failed to set always on top:', e);
++    }
++  });
++
+   return mainWin;
+ };
+ 
+diff --git a/electron/preload.ts b/electron/preload.ts
+index 6d27f7c..e25ff66 100644
+--- a/electron/preload.ts
++++ b/electron/preload.ts
+@@ -173,6 +173,7 @@ const ea: ElectronAPI = {
+   openDevTools: () => _send('OPEN_DEV_TOOLS'),
+   showEmojiPanel: () => _send('SHOW_EMOJI_PANEL'),
+   informAboutAppReady: () => _send('APP_READY'),
++  setAlwaysOnTop: (isAlwaysOnTop: boolean) => _send('SET_ALWAYS_ON_TOP', isAlwaysOnTop),
+ 
+   openPath: (path: string) => _send('OPEN_PATH', path),
+   openExternalUrl: (url: string) => _send('OPEN_EXTERNAL', url),
+diff --git a/electron/shared-with-frontend/ipc-events.const.ts b/electron/shared-with-frontend/ipc-events.const.ts
+index a49419d..d962529 100644
+--- a/electron/shared-with-frontend/ipc-events.const.ts
++++ b/electron/shared-with-frontend/ipc-events.const.ts
+@@ -106,6 +106,7 @@ export enum IPC {
+   UPDATE_SETTINGS = 'UPDATE_SETTINGS',
+   UPDATE_TASK_WIDGET_SETTINGS = 'UPDATE_TASK_WIDGET_SETTINGS',
+   UPDATE_TITLE_BAR_DARK_MODE = 'UPDATE_TITLE_BAR_DARK_MODE',
++  SET_ALWAYS_ON_TOP = 'SET_ALWAYS_ON_TOP',
+ 
+   TODAY_TASKS_UPDATED = 'TODAY_TASKS_UPDATED',
+   SWITCH_TASK = 'SWITCH_TASK',
+diff --git a/src/app/core-ui/main-header/main-header.component.html b/src/app/core-ui/main-header/main-header.component.html
+index 2afee01..7036c75 100644
+--- a/src/app/core-ui/main-header/main-header.component.html
++++ b/src/app/core-ui/main-header/main-header.component.html
+@@ -258,4 +258,21 @@
+       </div>
+     }
+   </nav>
++
++  @if (isElectron) {
++    <button
++      class="pin-btn secondary-header-action"
++      [class.is-pinned]="isAlwaysOnTop()"
++      [matTooltip]="(isAlwaysOnTop() ? T.MH.UNPIN_FROM_TOP : T.MH.PIN_ON_TOP) | translate"
++      [attr.aria-label]="
++        (isAlwaysOnTop() ? T.MH.UNPIN_FROM_TOP : T.MH.PIN_ON_TOP) | translate
++      "
++      [attr.aria-pressed]="isAlwaysOnTop()"
++      (click)="toggleAlwaysOnTop()"
++      mat-icon-button
++      type="button"
++    >
++      <mat-icon>push_pin</mat-icon>
++    </button>
++  }
+ </div>
+diff --git a/src/app/core-ui/main-header/main-header.component.scss b/src/app/core-ui/main-header/main-header.component.scss
+index cb8d08d..d0541ea 100644
+--- a/src/app/core-ui/main-header/main-header.component.scss
++++ b/src/app/core-ui/main-header/main-header.component.scss
+@@ -213,7 +213,7 @@ button {
+ .secondary-header-action {
+   color: var(--text-color-muted);
+ 
+-  ::ng-deep button:not(.mat-accent):not(.isActive):not(.active) {
++  ::ng-deep button:not(.mat-accent):not(.isActive):not(.active):not(.is-pinned) {
+     color: var(--text-color-muted);
+ 
+     &:is(:hover, :focus-visible):not(:disabled) {
+@@ -222,6 +222,18 @@ button {
+   }
+ }
+ 
++// Classic always-on-top pin, fixed outside the scrollable action row so it
++// stays next to the window controls even when the header actions overflow.
++.pin-btn {
++  flex-shrink: 0;
++  margin-inline-start: var(--s-half);
++  color: var(--text-color-muted);
++
++  &.is-pinned {
++    color: var(--c-primary);
++  }
++}
++
+ // The row's slack, made into a box so the tracked-task pill has somewhere to
+ // live that costs the actions nothing.
+ //
+diff --git a/src/app/core-ui/main-header/main-header.component.ts b/src/app/core-ui/main-header/main-header.component.ts
+index 01f7b0c..a186392 100644
+--- a/src/app/core-ui/main-header/main-header.component.ts
++++ b/src/app/core-ui/main-header/main-header.component.ts
+@@ -16,6 +16,8 @@ import { ProjectService } from '../../features/project/project.service';
+ import { LayoutService } from '../layout/layout.service';
+ import { TaskService } from '../../features/tasks/task.service';
+ import { T } from '../../t.const';
++import { IS_ELECTRON } from '../../app.constants';
++import { LS } from '../../core/persistence/storage-keys.const';
+ import { filter, map, switchMap } from 'rxjs/operators';
+ import { of, Subscription } from 'rxjs';
+ import { WorkContextService } from '../../features/work-context/work-context.service';
+@@ -121,6 +123,8 @@ export class MainHeaderComponent implements OnDestroy {
+   T: typeof T = T;
+ 
+   isXs = this.layoutService.isXs;
++  readonly isElectron = IS_ELECTRON;
++  readonly isAlwaysOnTop = signal(false);
+ 
+   private _currentTaskContext$ = this.taskService.currentTaskParentOrCurrent$.pipe(
+     filter((ct) => !!ct),
+@@ -475,6 +479,14 @@ export class MainHeaderComponent implements OnDestroy {
+   }
+ 
+   constructor() {
++    if (IS_ELECTRON) {
++      const isPinned = localStorage.getItem(LS.IS_ALWAYS_ON_TOP) === '1';
++      this.isAlwaysOnTop.set(isPinned);
++      if (isPinned) {
++        window.ea?.setAlwaysOnTop(true);
++      }
++    }
++
+     /**
+      * Widening past 600px removes the trigger, so the open flag must not
+      * outlive it — or the tray springs open by itself the next time the window
+@@ -675,6 +687,13 @@ export class MainHeaderComponent implements OnDestroy {
+     }
+   }
+ 
++  toggleAlwaysOnTop(): void {
++    const isPinned = !this.isAlwaysOnTop();
++    this.isAlwaysOnTop.set(isPinned);
++    localStorage.setItem(LS.IS_ALWAYS_ON_TOP, isPinned ? '1' : '0');
++    window.ea?.setAlwaysOnTop(isPinned);
++  }
++
+   private dialogSyncCfgRef: MatDialogRef<unknown> | null = null;
+ 
+   async setupSync(): Promise<void> {
+diff --git a/src/app/core/persistence/storage-keys.const.ts b/src/app/core/persistence/storage-keys.const.ts
+index a03e3ea..ca5d93e 100644
+--- a/src/app/core/persistence/storage-keys.const.ts
++++ b/src/app/core/persistence/storage-keys.const.ts
+@@ -85,6 +85,9 @@ export enum LS {
+   DARK_MODE = 'DARK_MODE',
+   CUSTOM_THEME = 'CUSTOM_THEME',
+ 
++  // Device-local pin state for the desktop window's "always on top" mode.
++  IS_ALWAYS_ON_TOP = 'SUP_IS_ALWAYS_ON_TOP',
++
+   SELECTED_BOARD = 'SELECTED_BOARD',
+   DONE_TASKS_HIDDEN = 'DONE_TASKS_HIDDEN',
+   EXAMPLE_TASKS_CREATED = 'SUP_EXAMPLE_TASKS_CREATED',
+diff --git a/src/app/features/boards/board-panel/board-panel.component.html b/src/app/features/boards/board-panel/board-panel.component.html
+index 5954954..dee0ee8 100644
+--- a/src/app/features/boards/board-panel/board-panel.component.html
++++ b/src/app/features/boards/board-panel/board-panel.component.html
+@@ -35,6 +35,7 @@
+ <div
+   class="task-items"
+   cdkDropList
++  [id]="'board-panel-drop-' + panelCfg().id"
+   [cdkDropListData]="panelCfg()"
+   [cdkDropListSortingDisabled]="!isManualOrder()"
+   (cdkDropListDropped)="drop($event)"
+@@ -44,8 +45,13 @@
+       cdkDrag
+       [cdkDragData]="task"
+       [cdkDragStartDelay]="dragDelayForTouch()"
++      [isSubtaskExpanded]="isSubtaskExpanded(task.id)"
++      [isSubtaskToggleEnabled]="
++        panelCfg().isParentTasksOnly && subTasksFor(task).length > 0
++      "
+       [task]="task"
+       [tagsToHide]="panelCfg().includedTagIds || []"
++      (subtaskToggle)="toggleSubtaskExpansion(task.id)"
+     >
+       @if (task.remindAt) {
+         <button
+@@ -75,6 +81,63 @@
+         </button>
+       }
+     </planner-task>
++
++    @if (
++      panelCfg().isParentTasksOnly &&
++      isSubtaskExpanded(task.id) &&
++      subTasksFor(task).length
++    ) {
++      <div class="subtask-section">
++        <div
++          class="subtask-list"
++          cdkDropList
++          cdkDropListSortingDisabled
++          [cdkDropListConnectedTo]="subtaskDropListIds()"
++          [cdkDropListData]="{
++            type: 'subtasks',
++            parentId: task.id,
++            panelId: panelCfg().id,
++          }"
++          [cdkDropListEnterPredicate]="rejectSubtaskListDrop"
++          (cdkDropListDropped)="onSubtaskListDrop($event)"
++        >
++          @for (subTask of subTasksFor(task); track subTask.id) {
++            <div
++              class="subtask-row"
++              [class.isDone]="subTask.isDone"
++              cdkDrag
++              cdkDragHandle
++              [cdkDragData]="subTask"
++              [cdkDragDisabled]="subTask.isDone"
++              [cdkDragStartDelay]="dragDelayForTouch()"
++            >
++              <span
++                class="subtask-drag-handle"
++                [class.is-disabled]="subTask.isDone"
++                aria-hidden="true"
++              >
++                <mat-icon>drag_indicator</mat-icon>
++              </span>
++              <done-toggle
++                class="subtask-done-toggle"
++                [isDone]="subTask.isDone"
++                (toggled)="toggleSubtaskDone(subTask)"
++              ></done-toggle>
++              <div
++                class="subtask-title"
++                [title]="subTask.title"
++                (click)="openSubtask(subTask, $event)"
++              >
++                {{ subTask.title }}
++              </div>
++              @if (subtaskColumnTitle(subTask); as columnTitle) {
++                <span class="subtask-column">{{ columnTitle | translate }}</span>
++              }
++            </div>
++          }
++        </div>
++      </div>
++    }
+   }
+ 
+   <!--  @if (tasks().length === 0) {-->
+diff --git a/src/app/features/boards/board-panel/board-panel.component.scss b/src/app/features/boards/board-panel/board-panel.component.scss
+index eb2dbe7..e59112b 100644
+--- a/src/app/features/boards/board-panel/board-panel.component.scss
++++ b/src/app/features/boards/board-panel/board-panel.component.scss
+@@ -24,6 +24,120 @@
+     margin-right: var(--s-half);
+   }
+ 
++  .subtask-section {
++    // Pull the expanded list up against the card's bottom edge so it reads as
++    // part of the card, and indent it under the card's title.
++    margin: calc(var(--s-half) * -1) var(--s-half) var(--s-half) var(--s3);
++    padding-left: var(--s);
++    border-left: 2px solid var(--extra-border-color);
++  }
++
++  .subtask-list {
++    display: flex;
++    flex-direction: column;
++    gap: 1px;
++    max-height: 40vh;
++    overflow: auto;
++  }
++
++  .subtask-row {
++    display: flex;
++    align-items: center;
++    min-height: var(--s4);
++    padding: 0 var(--s-quarter);
++    border-radius: var(--card-border-radius);
++    color: var(--text-color);
++    cursor: grab;
++
++    &:hover {
++      background: var(--bg-lighter);
++    }
++
++    &.isDone {
++      opacity: var(--task-is-done-dim-opacity);
++
++      .subtask-title {
++        text-decoration: line-through;
++      }
++    }
++
++    &.cdk-drag-preview {
++      padding: 0 var(--s-half);
++      border: var(--task-border, 1px solid var(--task-border-color));
++      border-radius: var(--task-border-radius);
++      background: var(--task-c-bg);
++      box-shadow: var(--whiteframe-shadow-8dp);
++    }
++
++    &.cdk-drag-placeholder {
++      opacity: 0.25;
++    }
++  }
++
++  .subtask-drag-handle {
++    display: flex;
++    align-items: center;
++    justify-content: center;
++    flex-shrink: 0;
++    width: var(--s3);
++    height: var(--s4);
++    padding: 0;
++    border: 0;
++    background: transparent;
++    color: inherit;
++    opacity: 0.35;
++    cursor: grab;
++
++    &:hover,
++    .subtask-row:hover & {
++      opacity: 0.8;
++    }
++
++    &.is-disabled {
++      cursor: default;
++      opacity: 0;
++    }
++
++    mat-icon {
++      font-size: 16px;
++      width: 16px;
++      height: 16px;
++    }
++  }
++
++  .subtask-done-toggle {
++    --done-toggle-size: var(--s3);
++
++    margin: 0 var(--s-quarter);
++  }
++
++  .subtask-title {
++    flex: 1;
++    min-width: 0;
++    padding: var(--s-quarter) 0;
++    font-size: var(--font-size-sm);
++    line-height: var(--line-height-snug);
++    overflow: hidden;
++    text-overflow: ellipsis;
++    white-space: nowrap;
++    cursor: pointer;
++  }
++
++  .subtask-column {
++    flex-shrink: 0;
++    max-width: 40%;
++    padding: 0 var(--s-half);
++    border: 1px solid var(--extra-border-color);
++    border-radius: var(--card-border-radius);
++    background: var(--bg-lighter);
++    font-size: var(--font-size-xs);
++    line-height: var(--line-height-tight);
++    white-space: nowrap;
++    overflow: hidden;
++    text-overflow: ellipsis;
++    opacity: 0.8;
++  }
++
+   add-task-inline {
+     display: block;
+   }
+diff --git a/src/app/features/boards/board-panel/board-panel.component.spec.ts b/src/app/features/boards/board-panel/board-panel.component.spec.ts
+index a74acf6..4ff5e16 100644
+--- a/src/app/features/boards/board-panel/board-panel.component.spec.ts
++++ b/src/app/features/boards/board-panel/board-panel.component.spec.ts
+@@ -1,6 +1,12 @@
+ import { ComponentFixture, TestBed } from '@angular/core/testing';
+ import { BoardPanelComponent } from './board-panel.component';
+-import { BoardPanelCfg, BoardPanelCfgTaskTypeFilter } from '../boards.model';
++import {
++  BoardPanelCfg,
++  BoardPanelCfgScheduledState,
++  BoardPanelCfgTaskDoneState,
++  BoardPanelCfgTaskTypeFilter,
++} from '../boards.model';
++import { BoardsActions } from '../store/boards.actions';
+ import { TaskCopy } from '../../tasks/task.model';
+ import { Store } from '@ngrx/store';
+ import { TaskService } from '../../tasks/task.service';
+@@ -990,3 +996,237 @@ describe('BoardPanelComponent - drop()', () => {
+     expect(updateTagsSpy).toHaveBeenCalledOnceWith(task, ['keep', 'need']);
+   });
+ });
++
++describe('BoardPanelComponent - parent-only subtask list', () => {
++  let component: BoardPanelComponent;
++  let fixture: ComponentFixture<BoardPanelComponent>;
++  let actions$: ReplaySubject<any>;
++  let dispatchSpy: jasmine.Spy;
++  let updateTagsSpy: jasmine.Spy;
++
++  const mkTask = (overrides: Partial<TaskCopy>): TaskCopy =>
++    ({
++      id: 't',
++      title: 'Task',
++      projectId: 'p1',
++      timeSpentOnDay: {},
++      attachments: [],
++      timeEstimate: 0,
++      timeSpent: 0,
++      isDone: false,
++      tagIds: [],
++      created: Date.now(),
++      subTaskIds: [],
++      ...overrides,
++    }) as TaskCopy;
++
++  const parentTask = mkTask({
++    id: 'p1',
++    title: 'Parent',
++    subTaskIds: ['s2', 's1', 's3'],
++  });
++  const sub1 = mkTask({ id: 's1', title: 'Sub 1', parentId: 'p1' });
++  const sub2 = mkTask({ id: 's2', title: 'Sub 2', parentId: 'p1', isDone: true });
++  const sub3 = mkTask({
++    id: 's3',
++    title: 'Sub 3',
++    parentId: 'p1',
++    tagIds: ['KANBAN_IN_PROGRESS'],
++  });
++  const allTasks = [parentTask, sub1, sub2, sub3];
++
++  const todoPanel: BoardPanelCfg = {
++    id: 'TODO',
++    title: 'F.BOARDS.DEFAULT.TO_DO',
++    taskIds: [],
++    includedTagIds: [],
++    excludedTagIds: ['KANBAN_IN_PROGRESS'],
++    taskDoneState: BoardPanelCfgTaskDoneState.UnDone,
++    scheduledState: BoardPanelCfgScheduledState.All,
++    isParentTasksOnly: true,
++    projectIds: [''],
++  };
++  const inProgressPanel: BoardPanelCfg = {
++    id: 'IN_PROGRESS',
++    title: 'F.BOARDS.DEFAULT.IN_PROGRESS',
++    taskIds: [],
++    includedTagIds: ['KANBAN_IN_PROGRESS'],
++    excludedTagIds: [],
++    taskDoneState: BoardPanelCfgTaskDoneState.UnDone,
++    scheduledState: BoardPanelCfgScheduledState.All,
++    isParentTasksOnly: false,
++    projectIds: [''],
++  };
++
++  const setup = async (): Promise<void> => {
++    actions$ = new ReplaySubject(1);
++    dispatchSpy = jasmine.createSpy('dispatch');
++    updateTagsSpy = jasmine.createSpy('updateTags');
++
++    const storeMock = {
++      select: (selectorFn: any, props?: { id: string }) => {
++        if (selectorFn === selectUnarchivedProjects) {
++          return of([{ id: 'p1', backlogTaskIds: [] }]);
++        }
++        if (selectorFn === selectAllTasksInActiveProjects) {
++          return of(allTasks);
++        }
++        if (selectorFn === selectTaskById) {
++          return of(allTasks.find((task) => task.id === props?.id));
++        }
++        return of([]);
++      },
++      dispatch: dispatchSpy,
++    };
++
++    await TestBed.configureTestingModule({
++      imports: [
++        BoardPanelComponent,
++        TranslateModule.forRoot({
++          loader: { provide: TranslateLoader, useClass: TranslateNoOpLoader },
++        }),
++      ],
++      providers: [
++        provideMockStore({}),
++        provideMockActions(() => actions$),
++        { provide: Store, useValue: storeMock },
++        {
++          provide: TaskService,
++          useValue: {
++            currentTaskId: signal(null),
++            getByIdLive$: () => of(parentTask),
++            setSelectedId: jasmine.createSpy('setSelectedId'),
++            toggleDoneWithAnimation: jasmine.createSpy('toggleDoneWithAnimation'),
++            updateTags: updateTagsSpy,
++          },
++        },
++        { provide: MatDialog, useValue: {} },
++        { provide: WorkContextService, useValue: {} },
++        { provide: ProjectService, useValue: { getProjectsWithoutId$: () => of([]) } },
++      ],
++    })
++      .overrideComponent(PlannerTaskComponent, {
++        set: { template: '<div>Mock Task</div>', inputs: ['task'] },
++      })
++      .overrideComponent(AddTaskInlineComponent, {
++        set: { template: '<div>Mock Add Task</div>' },
++      })
++      .compileComponents();
++
++    fixture = TestBed.createComponent(BoardPanelComponent);
++    component = fixture.componentInstance;
++    fixture.componentRef.setInput('panelCfg', todoPanel);
++    fixture.detectChanges();
++  };
++
++  it('lists a parent task subtasks in subTaskIds order, including done ones', async () => {
++    await setup();
++
++    expect(component.subTasksFor(parentTask).map((task) => task.id)).toEqual([
++      's2',
++      's1',
++      's3',
++    ]);
++  });
++
++  it('toggles expansion per parent', async () => {
++    await setup();
++
++    expect(component.isSubtaskExpanded(parentTask.id)).toBe(false);
++    component.toggleSubtaskExpansion(parentTask.id);
++    expect(component.isSubtaskExpanded(parentTask.id)).toBe(true);
++    component.toggleSubtaskExpansion(parentTask.id);
++    expect(component.isSubtaskExpanded(parentTask.id)).toBe(false);
++  });
++
++  it('labels a subtask with the non-parent-only column it belongs to', async () => {
++    await setup();
++    fixture.componentRef.setInput('otherPanels', [todoPanel, inProgressPanel]);
++    fixture.detectChanges();
++
++    expect(component.subtaskColumnTitle(sub3)).toBe('F.BOARDS.DEFAULT.IN_PROGRESS');
++    expect(component.subtaskColumnTitle(sub1)).toBeNull();
++  });
++
++  it('connects the subtask list to every other panel', async () => {
++    await setup();
++    fixture.componentRef.setInput('otherPanels', [todoPanel, inProgressPanel]);
++    fixture.detectChanges();
++
++    expect(component.subtaskDropListIds()).toEqual(['board-panel-drop-IN_PROGRESS']);
++  });
++
++  it('moves a subtask into a target column while keeping its parent', async () => {
++    await setup();
++    fixture.componentRef.setInput('panelCfg', inProgressPanel);
++    fixture.detectChanges();
++
++    await component.drop({
++      container: { id: 'target', data: inProgressPanel },
++      previousContainer: {
++        id: 'subtasks',
++        data: { type: 'subtasks', parentId: parentTask.id, panelId: todoPanel.id },
++      },
++      item: { data: sub1 },
++      previousIndex: 0,
++      currentIndex: 0,
++    } as any);
++
++    expect(updateTagsSpy).toHaveBeenCalledOnceWith(sub1, ['KANBAN_IN_PROGRESS']);
++    expect(dispatchSpy).toHaveBeenCalledOnceWith(
++      BoardsActions.updatePanelCfgTaskIds({
++        panelId: inProgressPanel.id,
++        taskIds: ['s1', 's3'],
++      }),
++    );
++  });
++
++  it('ignores a subtask dropped back onto the column its parent is in', async () => {
++    await setup();
++
++    await component.drop({
++      container: { id: 'target', data: todoPanel },
++      previousContainer: {
++        id: 'subtasks',
++        data: { type: 'subtasks', parentId: parentTask.id, panelId: todoPanel.id },
++      },
++      item: { data: sub1 },
++      previousIndex: 0,
++      currentIndex: 0,
++    } as any);
++
++    expect(updateTagsSpy).not.toHaveBeenCalled();
++    expect(dispatchSpy).not.toHaveBeenCalled();
++  });
++
++  it('rejects a subtask drop into a parent-only column that does not show its parent', async () => {
++    await setup();
++    const parentOnlyQuadrant: BoardPanelCfg = {
++      id: 'QUADRANT',
++      title: 'Quadrant',
++      taskIds: [],
++      includedTagIds: ['EM_IMPORTANT'],
++      excludedTagIds: [],
++      taskDoneState: BoardPanelCfgTaskDoneState.UnDone,
++      scheduledState: BoardPanelCfgScheduledState.All,
++      isParentTasksOnly: true,
++      projectIds: [''],
++    };
++    fixture.componentRef.setInput('panelCfg', parentOnlyQuadrant);
++    fixture.detectChanges();
++
++    await component.drop({
++      container: { id: 'target', data: parentOnlyQuadrant },
++      previousContainer: {
++        id: 'subtasks',
++        data: { type: 'subtasks', parentId: parentTask.id, panelId: todoPanel.id },
++      },
++      item: { data: sub1 },
++      previousIndex: 0,
++      currentIndex: 0,
++    } as any);
++
++    expect(updateTagsSpy).not.toHaveBeenCalled();
++    expect(dispatchSpy).not.toHaveBeenCalled();
++  });
++});
+diff --git a/src/app/features/boards/board-panel/board-panel.component.ts b/src/app/features/boards/board-panel/board-panel.component.ts
+index 06b3def..ef2c0cd 100644
+--- a/src/app/features/boards/board-panel/board-panel.component.ts
++++ b/src/app/features/boards/board-panel/board-panel.component.ts
+@@ -5,9 +5,11 @@ import {
+   inject,
+   input,
+   output,
++  signal,
+ } from '@angular/core';
+-import { CdkDrag, CdkDragDrop, CdkDropList } from '@angular/cdk/drag-drop';
++import { CdkDrag, CdkDragDrop, CdkDragHandle, CdkDropList } from '@angular/cdk/drag-drop';
+ import { PlannerTaskComponent } from '../../planner/planner-task/planner-task.component';
++import { DoneToggleComponent } from '../../../ui/done-toggle/done-toggle.component';
+ import {
+   BoardPanelCfg,
+   BoardPanelCfgScheduledState,
+@@ -54,11 +56,23 @@ import {
+ } from '../../project/store/project.actions';
+ import { TaskAddEvent } from '../../tasks/add-task-bar/add-task-bar.component';
+ 
++/** Drop-list payload for the subtask rows under a parent-only board card. */
++export interface BoardSubtaskDropData {
++  type: 'subtasks';
++  parentId: string;
++  panelId: string;
++}
++
++const isSubtaskDropData = (data: unknown): data is BoardSubtaskDropData =>
++  !!data && typeof data === 'object' && (data as { type?: unknown }).type === 'subtasks';
++
+ @Component({
+   selector: 'board-panel',
+   standalone: true,
+   imports: [
+     CdkDrag,
++    CdkDragHandle,
++    DoneToggleComponent,
+     PlannerTaskComponent,
+     CdkDropList,
+     AddTaskInlineComponent,
+@@ -78,6 +92,8 @@ export class BoardPanelComponent {
+   dragDelayForTouch = dragDelayForTouch;
+ 
+   panelCfg = input.required<BoardPanelCfg>();
++  /** Sibling panels of the same board, used to label a subtask's current column. */
++  otherPanels = input<BoardPanelCfg[]>([]);
+   editBoard = output<void>();
+ 
+   store = inject(Store);
+@@ -186,23 +202,88 @@ export class BoardPanelComponent {
+     return merged;
+   });
+ 
++  readonly expandedParentIds = signal<ReadonlySet<string>>(new Set<string>());
++
++  private readonly _allTasksById = computed(() => {
++    const taskById = new Map<string, TaskCopy>();
++    for (const task of this.allTasks()) {
++      taskById.set(task.id, task);
++    }
++    return taskById;
++  });
++
++  readonly subTasksByParentId = computed(() => {
++    const taskById = this._allTasksById();
++    const subTasksByParentId = new Map<string, TaskCopy[]>();
++    for (const parent of this.tasks()) {
++      if (!parent.subTaskIds?.length) {
++        continue;
++      }
++      const subTasks = parent.subTaskIds
++        .map((id) => taskById.get(id))
++        .filter((task): task is TaskCopy => !!task);
++      subTasksByParentId.set(parent.id, subTasks);
++    }
++    return subTasksByParentId;
++  });
++
++  /**
++   * A subtask list sits inside the column's own CdkDropList, which shadows the
++   * board's CDK_DROP_LIST_GROUP provider (CdkDropList provides `undefined` for
++   * it). Connect the list to the other columns explicitly so a subtask can
++   * leave its parent and land in a sibling column.
++   */
++  readonly subtaskDropListIds = computed(() =>
++    this.otherPanels()
++      .filter((panel) => panel.id !== this.panelCfg().id)
++      .map((panel) => `board-panel-drop-${panel.id}`),
++  );
++
+   async drop(ev: CdkDragDrop<BoardPanelCfg, string, TaskCopy>): Promise<void> {
+     const panelCfg = ev.container.data;
+     const task = ev.item.data;
++    const previousData: unknown = ev.previousContainer.data;
++    const isFromSubtaskList = isSubtaskDropData(previousData);
++
++    // Subtasks are never reordered within a parent or transferred to another
++    // parent; a subtask dropped back onto its own column is a no-op too.
++    if (isFromSubtaskList && previousData.panelId === panelCfg.id) {
++      return;
++    }
++
++    // A subtask can only land in a parent-only column if that column also shows
++    // its parent; otherwise it would be tagged but never rendered.
++    if (task.parentId && panelCfg.isParentTasksOnly) {
++      const isParentShown = this.tasks().some((t) => t.id === task.parentId);
++      if (!isParentShown) {
++        return;
++      }
++    }
+ 
+     // In sorted mode, intra-panel drops are no-ops: the task already matches the
+     // panel filter and the visible order is derived from the comparator, not taskIds.
+-    if (ev.previousContainer.id === ev.container.id && !this.isManualOrder()) {
++    if (
++      !isFromSubtaskList &&
++      ev.previousContainer.id === ev.container.id &&
++      !this.isManualOrder()
++    ) {
+       return;
+     }
+ 
+     const prevTaskIds = this.tasks().map((t) => t.id);
+-
+-    const taskIds = prevTaskIds.includes(task.id)
+-      ? // move in array
+-        moveItemInArray(prevTaskIds, ev.previousIndex, ev.currentIndex)
+-      : // NOTE: original array is mutated and splice does not return a new array
+-        prevTaskIds.splice(ev.currentIndex, 0, task.id) && prevTaskIds;
++    let taskIds: string[];
++    if (isFromSubtaskList) {
++      // The subtask is not a card in this column yet (it came from a nested
++      // list), so insert it by drop position rather than previousIndex.
++      taskIds = prevTaskIds.filter((id) => id !== task.id);
++      taskIds.splice(ev.currentIndex, 0, task.id);
++    } else if (prevTaskIds.includes(task.id)) {
++      // move in array
++      taskIds = moveItemInArray(prevTaskIds, ev.previousIndex, ev.currentIndex);
++    } else {
++      // NOTE: original array is mutated and splice does not return a new array
++      taskIds = prevTaskIds.splice(ev.currentIndex, 0, task.id) && prevTaskIds;
++    }
+ 
+     const newTagIds = rewriteTagIdsForPanel(task.tagIds || [], panelCfg);
+ 
+@@ -303,6 +384,68 @@ export class BoardPanelComponent {
+     });
+   }
+ 
++  subTasksFor(task: TaskCopy): TaskCopy[] {
++    return this.subTasksByParentId().get(task.id) || [];
++  }
++
++  isSubtaskExpanded(parentId: string): boolean {
++    return this.expandedParentIds().has(parentId);
++  }
++
++  toggleSubtaskExpansion(parentId: string): void {
++    const next = new Set(this.expandedParentIds());
++    if (next.has(parentId)) {
++      next.delete(parentId);
++    } else {
++      next.add(parentId);
++    }
++    this.expandedParentIds.set(next);
++  }
++
++  openSubtask(task: TaskCopy, event: MouseEvent): void {
++    event.preventDefault();
++    event.stopPropagation();
++    this.taskService.setSelectedId(task.id);
++  }
++
++  toggleSubtaskDone(task: TaskCopy): void {
++    this.taskService.toggleDoneWithAnimation(task.id, task.isDone, () => {});
++  }
++
++  /**
++   * A subtask can carry another (non parent-only) column's tag while it stays
++   * nested under its parent. Label the row with that column's title so the
++   * expanded list shows where the subtask went.
++   */
++  subtaskColumnTitle(task: TaskCopy): string | null {
++    const currentPanelId = this.panelCfg().id;
++    const isInBacklog = (t: Readonly<TaskCopy>): boolean => this._isTaskInBacklog(t);
++    for (const panel of this.otherPanels()) {
++      if (panel.id === currentPanelId) {
++        continue;
++      }
++      if (panel.isParentTasksOnly) {
++        continue;
++      }
++      // Only positive (tag-based) columns get a marker; "to do" is the absence
++      // of another column's tag.
++      if (!panel.includedTagIds?.length) {
++        continue;
++      }
++      if (doesTaskMatchPanel(task, panel, isInBacklog)) {
++        return panel.title;
++      }
++    }
++    return null;
++  }
++
++  onSubtaskListDrop(_event: CdkDragDrop<unknown, string, TaskCopy>): void {
++    // Subtask rows are never reordered or moved between parents from the board.
++    // Cross-column drops are handled by the target panel's drop().
++  }
++
++  readonly rejectSubtaskListDrop = (): boolean => false;
++
+   private async _checkToScheduledTask(
+     panelCfg: BoardPanelCfg,
+     taskId: string,
+diff --git a/src/app/features/boards/board/board.component.html b/src/app/features/boards/board/board.component.html
+index 1c6a410..3fec29e 100644
+--- a/src/app/features/boards/board/board.component.html
++++ b/src/app/features/boards/board/board.component.html
+@@ -37,6 +37,7 @@
+   @for (panel of boardCfg().panels; track panel.id) {
+     <board-panel
+       [panelCfg]="panel"
++      [otherPanels]="boardCfg().panels"
+       (editBoard)="editBoard()"
+     ></board-panel>
+   }
+diff --git a/src/app/features/planner/planner-task/planner-task.component.html b/src/app/features/planner/planner-task/planner-task.component.html
+index b7872e3..835fd9a 100644
+--- a/src/app/features/planner/planner-task/planner-task.component.html
++++ b/src/app/features/planner/planner-task/planner-task.component.html
+@@ -43,20 +43,39 @@
+       <div
+         (click)="estimateTimeClick($event)"
+         [class.hasNoTimeSpentOrEstimate]="!task().timeSpent && !task().timeEstimate"
+-        [style.pointer-events]="task().subTaskIds?.length && 'none'"
+         class="planner-time-remaining-shared"
+       >
+         <inline-input
+           (changed)="updateTimeEstimate($event)"
+           [displayValue]="timeEstimate() | msToString"
++          [style.pointer-events]="task().subTaskIds?.length ? 'none' : null"
+           [type]="'duration'"
+           [value]="timeEstimate()"
+         >
+         </inline-input>
+         @if (task().subTaskIds?.length) {
+-          <span class="sub-task-count">
+-            <mat-icon inline="true">account_tree</mat-icon>{{ task().subTaskIds?.length }}
+-          </span>
++          @if (isSubtaskToggleEnabled()) {
++            <button
++              type="button"
++              class="sub-task-count is-toggle-enabled"
++              [attr.aria-expanded]="isSubtaskExpanded()"
++              [attr.aria-label]="T.F.TASK.CMP.TOGGLE_SUB_TASK_VISIBILITY | translate"
++              (click)="onSubtaskToggleClick($event)"
++            >
++              <mat-icon inline="true">account_tree</mat-icon
++              >{{ task().subTaskIds?.length }}
++              <mat-icon
++                class="toggle-chevron"
++                inline="true"
++                >{{ isSubtaskExpanded() ? 'expand_less' : 'expand_more' }}</mat-icon
++              >
++            </button>
++          } @else {
++            <span class="sub-task-count">
++              <mat-icon inline="true">account_tree</mat-icon
++              >{{ task().subTaskIds?.length }}
++            </span>
++          }
+         }
+       </div>
+     </div>
+diff --git a/src/app/features/planner/planner-task/planner-task.component.scss b/src/app/features/planner/planner-task/planner-task.component.scss
+index 59c40c4..0d1fd8d 100644
+--- a/src/app/features/planner/planner-task/planner-task.component.scss
++++ b/src/app/features/planner/planner-task/planner-task.component.scss
+@@ -143,10 +143,40 @@ done-toggle {
+   }
+ 
+   .sub-task-count {
++    display: inline-flex;
++    align-items: center;
++    gap: var(--s-quarter);
+     font-style: italic;
+     white-space: nowrap;
+     line-height: 1;
+     margin-top: var(--s-quarter);
++    padding: 0;
++    border: 0;
++    background: transparent;
++    color: inherit;
++    font-family: inherit;
++    font-size: inherit;
++    font-weight: inherit;
++
++    &.is-toggle-enabled {
++      cursor: pointer;
++      padding: var(--s-quarter) var(--s-half);
++      margin-right: calc(var(--s-half) * -1);
++      border-radius: var(--card-border-radius);
++
++      &:hover {
++        background: var(--bg-lighter);
++      }
++
++      &:focus-visible {
++        outline: 2px solid var(--c-primary);
++        outline-offset: 1px;
++      }
++    }
++
++    .toggle-chevron {
++      margin-right: 0;
++    }
+ 
+     mat-icon {
+       font-size: 14px;
+diff --git a/src/app/features/planner/planner-task/planner-task.component.ts b/src/app/features/planner/planner-task/planner-task.component.ts
+index 9806ac5..71fbf9c 100644
+--- a/src/app/features/planner/planner-task/planner-task.component.ts
++++ b/src/app/features/planner/planner-task/planner-task.component.ts
+@@ -11,6 +11,7 @@ import {
+   input,
+   OnDestroy,
+   OnInit,
++  output,
+   signal,
+   viewChild,
+ } from '@angular/core';
+@@ -83,6 +84,12 @@ export class PlannerTaskComponent implements OnInit, OnDestroy, AfterViewInit {
+   // schedule-today shortcut). Off everywhere else to avoid stray Tab stops.
+   readonly focusable = input<boolean>(false);
+ 
++  // Board cards in a "parent tasks only" panel can expose their subtasks for
++  // dragging to another column. Other usages keep the count non-interactive.
++  readonly isSubtaskToggleEnabled = input<boolean>(false);
++  readonly isSubtaskExpanded = input<boolean>(false);
++  readonly subtaskToggle = output<void>();
++
+   readonly T = T;
+   readonly isTouchActive = isTouchActive;
+   parentTitle: string | null = null;
+@@ -218,6 +225,12 @@ export class PlannerTaskComponent implements OnInit, OnDestroy, AfterViewInit {
+     ev.stopPropagation();
+   }
+ 
++  onSubtaskToggleClick(event: MouseEvent): void {
++    event.preventDefault();
++    event.stopPropagation();
++    this.subtaskToggle.emit();
++  }
++
+   updateTimeEstimate(val: number): void {
+     this._taskService.update(this.task().id, {
+       timeEstimate: val,
+diff --git a/src/app/t.const.ts b/src/app/t.const.ts
+index 145b2b4..82386d8 100644
+--- a/src/app/t.const.ts
++++ b/src/app/t.const.ts
+@@ -2971,6 +2971,7 @@ const T = {
+     NOTES: 'MH.NOTES',
+     NOTES_PANEL_INFO: 'MH.NOTES_PANEL_INFO',
+     OPEN_APP_FEATURES: 'MH.OPEN_APP_FEATURES',
++    PIN_ON_TOP: 'MH.PIN_ON_TOP',
+     PLANNER: 'MH.PLANNER',
+     PROCRASTINATE: 'MH.PROCRASTINATE',
+     PROJECT_MENU: 'MH.PROJECT_MENU',
+@@ -2989,6 +2990,7 @@ const T = {
+       SYNCING: 'MH.SYNC_STATE.SYNCING',
+     },
+     TAGS: 'MH.TAGS',
++    UNPIN_FROM_TOP: 'MH.UNPIN_FROM_TOP',
+     TASK_LIST: 'MH.TASK_LIST',
+     TASKS: 'MH.TASKS',
+     TOGGLE_SHOW_BOOKMARKS: 'MH.TOGGLE_SHOW_BOOKMARKS',
+diff --git a/src/assets/i18n/en.json b/src/assets/i18n/en.json
+index e79b85f..ef8c7e9 100644
+--- a/src/assets/i18n/en.json
++++ b/src/assets/i18n/en.json
+@@ -1568,7 +1568,7 @@
+           "L_CONFIRM_PASSWORD": "Confirm Password",
+           "L_ENABLE_E2E_ENCRYPTION": "Enable end-to-end encryption",
+           "L_ENABLE_TRACKING_PRESENCE": "Show live tracking on other devices (experimental)",
+-          "TRACKING_PRESENCE_DESCRIPTION": "Mirrors which task this account is currently tracking to your other connected devices and lets you stop it from there. Display only \u2014 never persisted on the server, though it is briefly relayed in server memory (opaque to the server when end-to-end encryption is on).",
++          "TRACKING_PRESENCE_DESCRIPTION": "Mirrors which task this account is currently tracking to your other connected devices and lets you stop it from there. Display only — never persisted on the server, though it is briefly relayed in server memory (opaque to the server when end-to-end encryption is on).",
+           "L_NEW_PASSWORD": "New Encryption Password",
+           "L_REMOVE_ENCRYPTION": "Or Remove Encryption",
+           "L_SERVER_URL": "Server URL",
+@@ -2927,7 +2927,9 @@
+     "TOGGLE_TRACK_TIME": "Start/stop tracking time",
+     "TRIGGER_SYNC": "Sync!",
+     "UNPLAN_ALL_TASKS": "Unplan all tasks",
+-    "ARCHIVED_PROJECTS": "Archived Projects"
++    "ARCHIVED_PROJECTS": "Archived Projects",
++    "PIN_ON_TOP": "Pin on top",
++    "UNPIN_FROM_TOP": "Unpin from top"
+   },
+   "MIGRATE": {
+     "C_DOWNLOAD_BACKUP": "Do you want to download a backup of your legacy data (can be used with older versions of Super Productivity)?",
+diff --git a/src/assets/i18n/zh.json b/src/assets/i18n/zh.json
+index 7057aeb..024c252 100644
+--- a/src/assets/i18n/zh.json
++++ b/src/assets/i18n/zh.json
+@@ -2856,7 +2856,9 @@
+     "TOGGLE_TRACK_TIME": "开始/停止跟踪时间",
+     "TRIGGER_SYNC": "同步！",
+     "UNPLAN_ALL_TASKS": "取消计划所有任务",
+-    "ARCHIVED_PROJECTS": "已归档项目"
++    "ARCHIVED_PROJECTS": "已归档项目",
++    "PIN_ON_TOP": "置顶",
++    "UNPIN_FROM_TOP": "取消置顶"
+   },
+   "MIGRATE": {
+     "C_DOWNLOAD_BACKUP": "是否要下载旧版数据的备份（可用于旧版本的 Super Productivity）？",
